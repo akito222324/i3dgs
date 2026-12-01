@@ -87,7 +87,7 @@ class DepthAnything3:
         self.n_cams = n_cams
         self.width = width
         self.height = height
-        self.process_res = 504
+        self.process_res = 350
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
         with _suppress_model_output():

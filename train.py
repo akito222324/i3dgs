@@ -67,7 +67,7 @@ class ReconstructionTask:
 
     def run(self):
         self.initialize_modules()
-        if not self.run_reconstruction():
+        if self.run_reconstruction() is False:
             return
         # Keep viewer alive
         if (

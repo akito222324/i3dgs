@@ -432,6 +432,14 @@ class CUDAGraphLighterGlue(nn.Module):
         self.num_keypoints = num_keypoints
         self.descriptor_dim = descriptor_dim
 
+        # Optional eager execution: bypass both TorchScript and CUDA Graph.
+        if os.environ.get("I3DGS_LIGHTERGLUE_EAGER", "0") == "1":
+            self.impl = LightGlue(
+                weights_path, use_half=use_half, n_layers=n_layers
+            ).eval()
+            print("LighterGlue: eager mode (no JIT, no CUDA Graph)")
+            return
+
         dtype_float = torch.float16 if use_half else torch.float32
 
         sample_kpts0 = torch.rand((batch_size, num_keypoints, 2), dtype=dtype_float, device="cuda")
@@ -467,7 +475,10 @@ class CUDAGraphLighterGlue(nn.Module):
                 # torch.jit.trace seems to fail for some torch/CUDA combinations
                 pass
 
-        if not torch.version.hip:
+        if (
+            not torch.version.hip
+            and os.environ.get("I3DGS_DISABLE_LIGHTERGLUE_CUDA_GRAPH", "0") != "1"
+        ):
             self.impl = torch.cuda.make_graphed_callables(
                 self.impl,
                 (sample_kpts0, sample_kpts1,
@@ -503,6 +514,13 @@ class CUDAGraphLighterGlue(nn.Module):
         kpts1 = desc_kpts_other.kpts_flat()[None]    # [1, M, 2]
         desc0 = desc_kpts.full_feats_flat()[rotation_idx][None]  # [1, N, D]
         desc1 = desc_kpts_other.feats_flat()[None]   # [1, M, D]
+        # Matching inputs may belong to CPU-offloaded keyframes.
+        match_device = next(self.impl.parameters()).device
+        kpts0 = kpts0.to(device=match_device)
+        kpts1 = kpts1.to(device=match_device)
+        desc0 = desc0.to(device=match_device)
+        desc1 = desc1.to(device=match_device)
+        size = size.to(device=match_device)
         size0 = size
 
         # Transform keypoints to rotated coordinate space

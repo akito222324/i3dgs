@@ -114,7 +114,7 @@ class VPRInternal(nn.Module):
 
     def forward(self, img: torch.Tensor):
         img = F.interpolate(
-            img.half(),
+            img.float(),
             size=(self.run_h, self.run_w),
             mode="bilinear",
             align_corners=False,
@@ -138,7 +138,7 @@ class VPRInternal(nn.Module):
 
 class VPRModelWrapper:
     @torch.no_grad()
-    def __init__(self, w, h, use_rotated_descriptors=True, use_cuda_graph=True):
+    def __init__(self, w, h, use_rotated_descriptors=True, use_cuda_graph=False):
         self.use_rotated_descriptors = use_rotated_descriptors
         self.run_w = 322
         self.run_h = 322
@@ -153,7 +153,7 @@ class VPRModelWrapper:
         cache_path = os.path.join(
             "models",
             "cache",
-            f"vpr_megaloc_halfsafe_{'rot' if use_rotated_descriptors else 'norot'}_b{self.batch}_{w}_{h}.pt",
+            f"vpr_megaloc_fp32_{'rot' if use_rotated_descriptors else 'norot'}_b{self.batch}_{w}_{h}.pt",
         )
 
         self.model = None
@@ -168,7 +168,7 @@ class VPRModelWrapper:
         if self.model is None:
             model = torch.hub.load("gmberton/MegaLoc", "get_trained_model", trust_repo=True)
             internal = VPRInternal(
-                model.half().eval().cuda(),
+                model.float().eval().cuda(),
                 use_rotated_descriptors,
                 self.run_h,
                 self.run_w,
