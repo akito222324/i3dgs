@@ -18,6 +18,8 @@ def get_args():
     ## Data and Images
     parser.add_argument('-s', '--source_path', type=str, required=True,
                         help="Path to the data folder (should have sparse/0/ if using COLMAP or evaluating poses)")
+    parser.add_argument('--live_input', action='store_true',
+                        help="Watch images_dir for new images until images_dir/.finish is created.")
     parser.add_argument('--wait_final_image', metavar="FILENAME",
                         help="Reserve one training image to publish in the image directory after startup.")
     parser.add_argument('-i', '--images_dir', type=str, default="images",

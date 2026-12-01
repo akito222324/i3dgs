@@ -480,11 +480,6 @@ class ReconstructionTask:
     def _process_bootstrap_frame(self, image, info, desc_kpts, vpr_feature, frameID, pbar):
         bootstrap_keyframe_dicts = self._recon_bootstrap_keyframe_dicts
         ordered_bootstrap = self._recon_ordered_bootstrap
-        shelf_dicts = self._recon_shelf_dicts
-        runtimes = self._recon_runtimes
-        metrics = self._recon_metrics
-        kf_stats = self._recon_kf_stats
-
         if ordered_bootstrap and len(bootstrap_keyframe_dicts) > 0:
             prev_desc_kpts = bootstrap_keyframe_dicts[-1]["kpts"]
             # Match features between the previous and current frame
@@ -503,7 +498,18 @@ class ReconstructionTask:
             bootstrap_keyframe_dicts.append(
                 {"image": image.cpu(), "info": info, "vpr_feature": vpr_feature, "kpts": desc_kpts}
             )
-        is_last_frame = frameID == len(self.dataset) - 1
+        return self._finish_bootstrap_step(frameID, pbar, self._is_final_frame(frameID))
+
+    def _is_final_frame(self, frameID):
+        return not self.dataset.live_input and frameID == len(self.dataset) - 1
+
+    def _finish_bootstrap_step(self, frameID, pbar, is_last_frame):
+        bootstrap_keyframe_dicts = self._recon_bootstrap_keyframe_dicts
+        ordered_bootstrap = self._recon_ordered_bootstrap
+        shelf_dicts = self._recon_shelf_dicts
+        runtimes = self._recon_runtimes
+        metrics = self._recon_metrics
+        kf_stats = self._recon_kf_stats
         if len(bootstrap_keyframe_dicts) >= self.args.num_keyframes_miniba_bootstrap or is_last_frame:
             if ordered_bootstrap:
                 selected_desc_kpts = [d["kpts"] for d in bootstrap_keyframe_dicts]
@@ -562,7 +568,7 @@ class ReconstructionTask:
                     d["reason"] = "bootstrap_shelf"
                 shelf_dicts += remaining_dicts
         self.update_pbar(pbar, metrics, runtimes, shelf_dicts, kf_stats, frameID)
-        if frameID != len(self.dataset) - 1:
+        if not is_last_frame:
             return True
         return False
 
@@ -673,7 +679,7 @@ class ReconstructionTask:
 
         ## After the incremental reconstruction, try to use all the remaining shelved
         ## frames at the end of the sequence
-        if frameID == len(self.dataset) - 1:
+        if self._is_final_frame(frameID):
             self._flush_end_of_sequence_shelf(pbar, frameID)
 
         ## Display optimization progress and metrics
@@ -772,7 +778,8 @@ class ReconstructionTask:
 
         ## Scene reconstruction
         print(f"Starting reconstruction for {self.args.source_path}")
-        pbar = tqdm(range(0, len(self.dataset)))
+        indices = self.dataset.live_indices() if self.dataset.live_input else range(len(self.dataset))
+        pbar = tqdm(indices)
         reconstruction_start_time = get_time()
         for frameID in pbar:
             start_time = get_time()
@@ -784,6 +791,10 @@ class ReconstructionTask:
                 reconstruction_start_time += waited
                 start_time += waited
                 image, info = self.dataset.load_final()
+            elif self.dataset.live_input and frameID >= self.dataset.preload_count:
+                image, info = self.dataset[frameID]
+                if image.shape[-2:] != (self.height, self.width):
+                    raise ValueError(f"Live image dimensions differ: {info['name']}")
             else:
                 image, info = self.dataset.getnext()
             desc_kpts = self.detector(image)
@@ -801,7 +812,7 @@ class ReconstructionTask:
             if (
                 self._recon_bootstrap_keyframe_dicts is None
                 and len(self.scene_model.keyframes) > 0
-                and frameID != len(self.dataset) - 1
+                and not self._is_final_frame(frameID)
                 and self._is_stationary_redundant(desc_kpts, info)
             ):
                 increment_runtime(self._recon_runtimes["Load"], start_time)
@@ -830,10 +841,21 @@ class ReconstructionTask:
             if desc_kpts.full_feats is not None:
                 self._process_incremental_frame(image, info, desc_kpts, vpr_feature, frameID, pbar)
 
+        if self.dataset.live_input:
+            if self._recon_bootstrap_keyframe_dicts:
+                self._finish_bootstrap_step(frameID, pbar, True)
+            if not self.scene_model.keyframes:
+                print("Session closed before a scene could be initialized.", flush=True)
+                self.stop_viewer()
+                return False
+            self._flush_end_of_sequence_shelf(pbar, frameID)
+            registered = {kf.info["name"] for kf in self.scene_model.keyframes}
+            for name in self.dataset.image_name_list[self.dataset.preload_count:]:
+                print(f"Live image {name} registered as keyframe: {name in registered}", flush=True)
         if self.dataset.final_name:
             registered = any(kf.info["name"] == self.dataset.final_name for kf in self.scene_model.keyframes)
             print(f"Final image registered as keyframe: {registered}", flush=True)
-        reconstruction_time = get_time() - reconstruction_start_time
+        reconstruction_time = get_time() - reconstruction_start_time - self.dataset.live_wait_seconds
         self._finalize_reconstruction(reconstruction_time)
         self._run_finetuning(reconstruction_time)
     

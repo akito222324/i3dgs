@@ -33,6 +33,16 @@ class ImageDataset:
     def __init__(self, args: Namespace):
         self.images_dir = os.path.join(args.source_path, args.images_dir)
         self.image_name_list = get_image_names(self.images_dir)
+        self.live_input = args.live_input
+        self.initial_names = set(self.image_name_list)
+        self.finish_path = os.path.join(self.images_dir, ".finish")
+        self.live_wait_seconds = 0.0
+        self.test_hold = args.test_hold
+        if self.live_input:
+            if args.wait_final_image or args.use_colmap_poses:
+                raise ValueError("Live input estimates new poses and cannot reserve a final filename")
+            if os.path.exists(self.finish_path):
+                raise ValueError(f"Start a fresh live session: {self.finish_path} already exists")
         self.image_name_list.sort()
         self.image_name_list = self.image_name_list[args.start_at :]
         self.image_paths = [
@@ -198,6 +208,36 @@ class ImageDataset:
         self.current_index += 1
         self._submit()
         return item
+
+    def live_indices(self):
+        yield from range(self.preload_count)
+        seen = self.initial_names.copy()
+        while True:
+            print(f"Waiting for images; finish with {self.finish_path}", flush=True)
+            waiting_since = time.monotonic()
+            while True:
+                closing = os.path.isfile(self.finish_path)
+                batch = sorted(set(get_image_names(self.images_dir)) - seen)
+                if closing or batch:
+                    break
+                time.sleep(0.2)
+            self.live_wait_seconds += time.monotonic() - waiting_since
+            for name in batch:
+                index = len(self)
+                self.image_name_list.append(name)
+                self.image_paths.append(os.path.join(self.images_dir, name))
+                if self.mask_dir:
+                    self.mask_paths.append(os.path.join(self.mask_dir, os.path.splitext(name)[0] + ".png"))
+                self.infos[name] = {
+                    "name": name,
+                    "is_test": self.test_hold > 0 and index % self.test_hold == 0,
+                    "next_is_test": self.test_hold > 0 and (index + 1) % self.test_hold == 0,
+                }
+                seen.add(name)
+                print(f"Received live image: {name}", flush=True)
+                yield index
+            if closing:
+                return
 
     def wait_final(self):
         path = self.image_paths[-1]
