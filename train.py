@@ -778,7 +778,14 @@ class ReconstructionTask:
             start_time = get_time()
 
             ## Load, extract features and keypoints, and match
-            image, info = self.dataset.getnext()
+            if self.dataset.final_name and frameID == len(self.dataset) - 1:
+                self.dataset.wait_final()
+                waited = get_time() - start_time
+                reconstruction_start_time += waited
+                start_time += waited
+                image, info = self.dataset.load_final()
+            else:
+                image, info = self.dataset.getnext()
             desc_kpts = self.detector(image)
             # Invalidate keypoints that fall in masked-out regions (zeroed descriptors
             # never match).
@@ -823,6 +830,9 @@ class ReconstructionTask:
             if desc_kpts.full_feats is not None:
                 self._process_incremental_frame(image, info, desc_kpts, vpr_feature, frameID, pbar)
 
+        if self.dataset.final_name:
+            registered = any(kf.info["name"] == self.dataset.final_name for kf in self.scene_model.keyframes)
+            print(f"Final image registered as keyframe: {registered}", flush=True)
         reconstruction_time = get_time() - reconstruction_start_time
         self._finalize_reconstruction(reconstruction_time)
         self._run_finetuning(reconstruction_time)

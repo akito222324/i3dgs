@@ -11,6 +11,7 @@
 
 import cv2
 import os
+import time
 import random
 import numpy as np
 import torch
@@ -41,6 +42,24 @@ class ImageDataset:
         if len(self.image_paths) == 0:
             raise FileNotFoundError(f"No images found in {self.images_dir}")
 
+        self.preload_count = len(self.image_paths)
+        self.final_name = args.wait_final_image
+        if self.final_name is not None:
+            name = self.final_name
+            if os.path.basename(name) != name or os.path.splitext(name)[1].lower() not in (
+                ".jpg", ".jpeg", ".png", ".webp"
+            ):
+                raise ValueError("--wait_final_image requires an image filename without a directory")
+            path = os.path.join(self.images_dir, name)
+            if os.path.lexists(path):
+                raise ValueError(f"Publish {path} after startup; it already exists")
+            if args.shuffle:
+                raise ValueError("--shuffle is incompatible with a reserved final image")
+            if args.test_hold > 0 and len(self.image_paths) % args.test_hold == 0:
+                raise ValueError("The reserved final image would be held out; adjust --test_hold")
+            self.image_name_list.append(name)
+            self.image_paths.append(path)
+
         self.mask_dir = (
             os.path.join(args.source_path, args.masks_dir) if args.masks_dir else None
         )
@@ -53,12 +72,12 @@ class ImageDataset:
                 os.path.join(self.mask_dir, os.path.splitext(image_name)[0] + ".png")
                 for image_name in self.image_name_list
             ]
-            assert all(os.path.exists(mask_path) for mask_path in self.mask_paths), (
+            assert all(os.path.exists(mask_path) for mask_path in self.mask_paths[:self.preload_count]), (
                 "Not all masks exist."
             )
 
         self.downsampling = args.downsampling
-        self.num_threads = min(args.num_loader_threads, len(self.image_paths))
+        self.num_threads = min(args.num_loader_threads, self.preload_count)
         self.current_index = 0
         self.preload_queue = Queue(maxsize=self.num_threads)
         self.executor = ThreadPoolExecutor(max_workers=self.num_threads)
@@ -163,7 +182,7 @@ class ImageDataset:
         return image
 
     def _submit(self):
-        if self.current_index < len(self):
+        if self.current_index < self.preload_count:
             self.preload_queue.put(
                 self.executor.submit(self.__getitem__, self.current_index)
             )
@@ -179,6 +198,19 @@ class ImageDataset:
         self.current_index += 1
         self._submit()
         return item
+
+    def wait_final(self):
+        path = self.image_paths[-1]
+        print(f"Waiting for final image: {path}", flush=True)
+        while not os.path.isfile(path) or (self.mask_dir and not os.path.isfile(self.mask_paths[-1])):
+            time.sleep(0.2)
+        print(f"Received final image: {self.final_name}", flush=True)
+
+    def load_final(self):
+        image, info = self[len(self) - 1]
+        if image.shape[-2:] != (self.height, self.width):
+            raise ValueError(f"Final image must match the initial image dimensions: {self.final_name}")
+        return image, info
 
     def get_image_size(self):
         return self.height, self.width
